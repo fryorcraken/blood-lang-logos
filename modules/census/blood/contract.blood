@@ -166,7 +166,7 @@ pub fn dispatch(method: str, args: logos.Args) -> str needs { Module } fails { l
 pub fn exported_dispatch(method: [u8], args: [u8], reply: u64) {
     provide { logos.Shim, logos.Core.Live, ModulesState.Live, Module.Live } {
         let name = std.text.from_utf8_lossy(method)
-        let text = dispatch(name, logos.Args.new(std.text.from_utf8_lossy(args))) catch { f => f.reply() }
+        let text = dispatch(name, logos.Args.new(std.text.from_utf8_lossy(args))) catch { f => f.reply("blood_census") }
         logos.Shim.reply(reply, text)
     }
 }

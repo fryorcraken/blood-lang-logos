@@ -26,6 +26,13 @@
         bloodPackage = "modules/census/blood";
       };
 
+      # The same module in Rust: what docs/blood-vs-rust.md measures against.
+      rust_census = logos-module-builder.lib.mkLogosModule {
+        src = ./compare/rust-census;
+        configFile = ./compare/rust-census/metadata.json;
+        flakeInputs = inputs;
+      };
+
       blood_census_ui = logos-module-builder.lib.mkLogosQmlModule {
         src = ./modules/census-ui;
         configFile = ./modules/census-ui/metadata.json;
@@ -43,13 +50,25 @@
           census-lgx = census.lgx;
           census-library = census.library;
           census-contract = census.contract;
+          rust-census = rust_census.packages.${system}.default;
+          rust-census-lgx = rust_census.packages.${system}.lgx;
           census-ui = blood_census_ui.packages.${system}.default;
           census-ui-lgx = blood_census_ui.packages.${system}.lgx;
           census-ui-install = blood_census_ui.packages.${system}.install;
         })
         blood_census.packages;
 
-      # `nix run` opens the UI module in Basecamp.
-      apps = lib.genAttrs (lib.attrNames blood_census.packages) (system: blood_census_ui.apps.${system});
+      # `nix run` opens the UI module in Basecamp, `nix run .#ui-tests` tests it there, and
+      # `nix run .#generate` updates the generated Blood after a change to a contract.
+      apps = lib.mapAttrs
+        (system: census: blood_census_ui.apps.${system} // {
+          generate = {
+            type = "app";
+            program = "${nixpkgs.legacyPackages.${system}.writeShellScript "generate" ''
+              install -m644 ${census.contract} modules/census/blood/contract.blood
+            ''}";
+          };
+        })
+        blood_census.packages;
     };
 }

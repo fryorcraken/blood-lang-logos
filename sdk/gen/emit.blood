@@ -238,7 +238,7 @@ pub fn contract(m: Module, lidl: str, deps: Vec<Module>) -> str fails { Unsuppor
     out.push("\n// What sdk/shim/logos_blood_shim.cpp calls.\n\n@export(\"logos_blood_dispatch\")\n")
     out.push("pub fn exported_dispatch(method: [u8], args: [u8], reply: u64) {\n    provide { $layers } {\n")
     out.push("        let name = std.text.from_utf8_lossy(method)\n")
-    out.push("        let text = dispatch(name, logos.Args.new(std.text.from_utf8_lossy(args))) catch { f => f.reply() }\n")
+    out.push("        let text = dispatch(name, logos.Args.new(std.text.from_utf8_lossy(args))) catch { f => f.reply(\"${m.name}\") }\n")
     out.push("        logos.Shim.reply(reply, text)\n    }\n}\n\n@export(\"logos_blood_ready\")\npub fn exported_ready() {\n")
     out.push("    provide { $layers } {\n        Module.ready() catch { f => logos.Core.log(\"ready: $${f.message}\") }\n    }\n}\n")
     out.push("\n@export(\"logos_blood_event\")\npub fn exported_event(module: [u8], event: [u8], payload: [u8]) {\n    provide { $layers } {\n")

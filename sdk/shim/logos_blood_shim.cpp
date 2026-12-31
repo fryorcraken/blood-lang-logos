@@ -10,7 +10,6 @@
 #include "logos_module_impl.h"
 #include "logos_protocol.h"
 
-#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,7 +63,9 @@ struct Runtime {
     logos_module_emit_cb emit = nullptr;
     void* emit_data = nullptr;
 
-    std::atomic<uint64_t> state{0};
+    // Recursive so that a nested use is refused by Blood instead of hanging here.
+    std::recursive_mutex state_mutex;
+    uint64_t state = 0;
 };
 
 // Leaked on purpose: worker threads may still emit while the process exits.
@@ -75,6 +76,9 @@ Runtime& runtime()
 }
 
 thread_local std::vector<std::string> callers;
+
+// How often this thread holds the module's state.
+thread_local int state_holds = 0;
 
 const uint8_t* bytes(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
 std::string text(const uint8_t* p, size_t n) { return std::string(reinterpret_cast<const char*>(p), n); }
@@ -95,10 +99,17 @@ std::string failure(const std::string& code, const std::string& message, const s
 
 uint64_t give(std::string s) { return reinterpret_cast<uint64_t>(new std::string(std::move(s))); }
 
-// The message of the trap that ended the last call into Blood on this thread.
+// The message of the trap that ended the last call into Blood on this thread. A trap doesn't
+// unwind, so if it came while the thread held the state, nothing has released it, and it may be
+// half changed. It is dropped, as it would be if the module had crashed and been started again.
 std::optional<std::string> trap()
 {
     if (blood_last_trap_code() == 0) return std::nullopt;
+    if (state_holds > 0) {
+        runtime().state = 0;
+        std::fprintf(stderr, "[%s] the module's state starts over after a trap\n", LOGOS_BLOOD_MODULE_NAME);
+        for (; state_holds > 0; state_holds--) runtime().state_mutex.unlock();
+    }
     const char* message = blood_last_trap_msg();
     return std::string(message ? message : "trap");
 }
@@ -224,13 +235,19 @@ uint64_t logos_shim_data_dir(void)
     return give(runtime().data_dir);
 }
 
-uint64_t logos_shim_state(void) { return runtime().state.load(); }
-
-// Installs the module's state if there is none yet, and returns the state that is installed now.
-uint64_t logos_shim_state_install(uint64_t fresh)
+uint64_t logos_shim_state_hold(void)
 {
-    uint64_t current = 0;
-    return runtime().state.compare_exchange_strong(current, fresh) ? fresh : current;
+    runtime().state_mutex.lock();
+    state_holds++;
+    return runtime().state;
+}
+
+void logos_shim_state_install(uint64_t fresh) { runtime().state = fresh; }
+
+void logos_shim_state_release(void)
+{
+    state_holds--;
+    runtime().state_mutex.unlock();
 }
 
 // ── The module-impl C ABI ───────────────────────────────────────────────────

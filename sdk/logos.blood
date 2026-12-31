@@ -27,10 +27,11 @@ pub service Core {
     fn caller() -> str
     /// The folder where this module may keep its files, or `""`.
     fn data_dir() -> str
-    /// The handle of this module's state, or 0. Use [[with_state]].
-    fn state() -> u64
-    /// Installs `fresh` unless there is a state already, and returns the installed one.
-    fn install_state(fresh: u64) -> u64
+    /// Holds this module's state for this thread, and returns its handle, or 0. Use [[with_state]].
+    fn hold_state() -> u64
+    /// Makes `fresh` the state that is held.
+    fn install_state(fresh: u64)
+    fn release_state()
 }
 
 /// `sdk/shim/logos_blood_shim.cpp`. A `u64` answer is a text that [[take]] copies and frees.
@@ -44,8 +45,9 @@ pub extern service Shim {
     fn log(message: [u8]) = "logos_shim_log"
     fn caller() -> u64 = "logos_shim_caller"
     fn data_dir() -> u64 = "logos_shim_data_dir"
-    fn state() -> u64 = "logos_shim_state"
-    fn state_install(fresh: u64) -> u64 = "logos_shim_state_install"
+    fn state_hold() -> u64 = "logos_shim_state_hold"
+    fn state_install(fresh: u64) = "logos_shim_state_install"
+    fn state_release() = "logos_shim_state_release"
 }
 
 priv fn take(text: u64) -> str needs { Shim } {
@@ -70,8 +72,9 @@ pub layer Core.Live: Core needs { Shim } {
     fn log(message: str) { Shim.log(message) }
     fn caller() -> str { take(Shim.caller()) }
     fn data_dir() -> str { take(Shim.data_dir()) }
-    fn state() -> u64 { Shim.state() }
-    fn install_state(fresh: u64) -> u64 { Shim.state_install(fresh) }
+    fn hold_state() -> u64 { Shim.state_hold() }
+    fn install_state(fresh: u64) { Shim.state_install(fresh) }
+    fn release_state() { Shim.state_release() }
 }
 
 /// Only an object with one of these codes is an error to a caller. Any other arrives as a result.
@@ -79,11 +82,13 @@ priv fn Failure.is_refusal(f: Failure) -> bool {
     f.code == "unknown_method" || f.code == "invalid_args" || f.code == "dispatch_failed"
 }
 
-/// The answer to a call that failed. A failure of another module's keeps its code in the message.
-pub fn Failure.reply(f: Failure) -> str {
-    if f.is_refusal() { return std.json.encode(f) }
-    let from = if f.origin == "" { "" } else { " (${f.origin})" }
-    std.json.encode(Failure { code: "dispatch_failed", message: "${f.code}: ${f.message}$from" })
+/// What `module` answers when a call fails. Another module's failure keeps its code in the message.
+pub fn Failure.reply(f: Failure, module: str) -> str {
+    let (code, message) = if f.is_refusal() { (f.code.clone(), f.message.clone()) } else {
+        let from = if f.origin == "" { "" } else { " (${f.origin})" }
+        ("dispatch_failed", "${f.code}: ${f.message}$from")
+    }
+    std.json.encode(Failure { code, message, origin: module.clone() })
 }
 
 /// A module refuses a call by answering with an error object, which arrives as a result.
@@ -97,20 +102,21 @@ priv fn refused(move text: str) -> str fails { Failure } {
 }
 
 /// Runs `f` on the module's state, which starts as `T.default()` and lives until the module is
-/// unloaded. `f` can't call another module: while a call waits, this module may get another one,
-/// which would need the same state.
+/// unloaded. Other threads wait. `f` can't call another module: while a call waits, this module may
+/// get another one, which would need the same state. If `f` traps, the state starts over, because
+/// it may be half changed.
 pub fn with_state<T: std.Portable + std.Storable + std.Default, R>(f: (mut T) -> R from { f }) -> R
     needs { Core }
     fails { Failure }
 {
-    let handle = Core.state()
+    let handle = Core.hold_state()
     if handle == 0 {
-        let fresh = std.hot.box_new_shared<T>(std.Default.default<T>())
-        handle = Core.install_state(fresh)
-        if handle != fresh { let _ = std.hot.try_box_drop<T>(fresh) }
+        handle = std.hot.box_new_shared<T>(std.Default.default<T>())
+        Core.install_state(handle)
     }
-    std.hot.try_with_box_mut<T, R>(handle, f)
-        ?? fail Failure { code: "dispatch_failed", message: "the module's state is in use" }
+    let result = std.hot.try_with_box_mut<T, R>(handle, f)
+    Core.release_state()
+    result ?? fail Failure { code: "dispatch_failed", message: "with_state was called inside with_state" }
 }
 
 /// An event of another module.
@@ -207,6 +213,7 @@ pub layer Core.Memory: Core {
     fn log(message: str) {}
     fn caller() -> str { "" }
     fn data_dir() -> str { "" }
-    fn state() -> u64 { slot.load(.SeqCst) }
-    fn install_state(fresh: u64) -> u64 { slot.store(fresh, .SeqCst); fresh }
+    fn hold_state() -> u64 { slot.load(.SeqCst) }
+    fn install_state(fresh: u64) { slot.store(fresh, .SeqCst) }
+    fn release_state() {}
 }

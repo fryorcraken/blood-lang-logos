@@ -47,7 +47,7 @@ let
         emit = "staticlib";
         postPatch = ''
           diff -u ${bloodPackage}/contract.blood ${contract} || {
-            echo "${bloodPackage}/contract.blood is out of date: run nix run .#generate" >&2
+            echo "${bloodPackage}/contract.blood is out of date. The new one is ${contract}" >&2
             exit 1
           }
         '';

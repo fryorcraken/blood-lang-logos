@@ -24,8 +24,8 @@ test "a refusal is told apart from a result that looks like one" {
 
 test "every failure leaves the module as one that callers recognise" {
     let own = Failure { code: "invalid_args", message: "m" }
-    assert code(try refused(own.reply())) == "invalid_args"
-    let passed_on = Failure { code: "timeout", message: "too slow", origin: "wallet" }.reply()
+    assert code(try refused(own.reply("shop"))) == "invalid_args"
+    let passed_on = Failure { code: "timeout", message: "too slow", origin: "wallet" }.reply("shop")
     assert passed_on.contains("timeout: too slow (wallet)")
     assert code(try refused(passed_on)) == "dispatch_failed"
 }
@@ -44,5 +44,13 @@ test "state starts at its default and is kept between calls" {
     provide { Core.Memory } {
         with_state<Counter, ()>({ c => c.n += 2 })?
         assert with_state<Counter, u64>({ c => c.n += 1; c.n })? == 3
+    }
+}
+
+test "state inside state is refused, and the outer one goes on" {
+    provide { Core.Memory } {
+        let inner = with_state<Counter, str> { mut c => c.n += 1; code(try with_state<Counter, u64> { d => d.n }) }?
+        assert inner == "dispatch_failed"
+        assert with_state<Counter, u64> { c => c.n }? == 1
     }
 }
