@@ -1,0 +1,29 @@
+module blood_census {
+  version "0.1.0"
+  description "Counts the modules of this Logos system, and shows who depends on whom"
+  category "example"
+  depends [modules_state]
+
+  type Entry {
+    name: tstr
+    type: tstr
+    version: tstr
+    state: tstr
+    dependencies: [tstr]
+    dependents: [tstr]
+  }
+
+  type Summary {
+    total: uint
+    running: uint
+    ? most_used: tstr
+    missing: [tstr]
+    changes: uint
+  }
+
+  method summary() -> Summary description "Counts the modules. `missing` lists the dependencies that no known module provides."
+  method modules(filter: ?tstr) -> [Entry] description "The modules whose name contains the filter, the most used first."
+  method find(name: tstr) -> ?Entry description "One module, or nothing."
+
+  event changed(name: tstr, state: tstr, changes: uint) description "A module's state changed. `changes` counts them since this module was loaded."
+}

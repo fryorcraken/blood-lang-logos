@@ -1,0 +1,6 @@
+Package {
+    name: "logos_gen"
+    entry: "logos_gen.main"
+    toolchain: "0.0.28"
+    caps: [.Fs, .Stdio, .Env]
+}

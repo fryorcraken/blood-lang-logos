@@ -1,0 +1,15 @@
+#include <QVariantMap>
+#include <QVariantList>
+
+// What the view shows. The backend keeps it current; the view only draws it.
+class BloodCensusUi
+{
+    PROP(QVariantMap summary READONLY)
+    PROP(QVariantList entries READONLY)
+    // Why the last read failed, or empty.
+    PROP(QString error READONLY)
+    // False until the first read has ended, well or badly.
+    PROP(bool loaded=false READONLY)
+    SLOT(void setFilter(QString filter))
+    SLOT(void refresh())
+}

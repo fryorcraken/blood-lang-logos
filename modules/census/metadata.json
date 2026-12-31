@@ -1,0 +1,22 @@
+{
+  "name": "blood_census",
+  "display_name": "Blood Census",
+  "version": "0.1.0",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "example",
+  "description": "Counts the modules and shows who depends on whom. Written in Blood.",
+  "main": "blood_census_plugin",
+  "dependencies": ["modules_state"],
+  "codegen": { "lidl": "blood_census.lidl" },
+  "nix": {
+    "packages": { "build": [], "runtime": ["nlohmann_json"] },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

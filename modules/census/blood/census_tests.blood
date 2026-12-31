@@ -1,0 +1,83 @@
+/// The whole module, answering calls as it does in Logos, with no other module running.
+namespace blood_census
+
+priv fn record(name: str, state: str, dependencies: Vec<str>) -> ModulesState.ModuleRecord {
+    ModulesState.ModuleRecord {
+        module: name.clone(), state: state.clone(), dependencies: dependencies.clone(), r#type: "core", version: "1.0.0"
+        instance: .None, pid: .None, reason: .None, path: "", dependents: [], loadedAt: 0, seq: 1
+    }
+}
+
+/// Answers for `modules_state`; `..` leaves its other methods to `ModulesState.Stub`.
+priv layer Registry.Three: ModulesState needs { ModulesState } {
+    fn list_modules() -> ModulesState.ModuleListing fails { logos.Failure } {
+        ModulesState.ModuleListing { partial: false, seq: 3, modules: [
+            record("chat", "ready", ["wallet", "ghost"])
+            record("wallet", "loaded", [])
+            record("Chat_UI", "unloaded", ["chat", "wallet"])
+        ] }
+    }
+    ..
+}
+
+priv layer Registry.Empty: ModulesState needs { ModulesState } {
+    fn list_modules() -> ModulesState.ModuleListing fails { logos.Failure } {
+        ModulesState.ModuleListing { partial: true, seq: 0, modules: [] }
+    }
+    ..
+}
+
+priv fn ask(method: str, args: str) -> str needs { Module } {
+    dispatch(method, logos.Args.new(args)) catch { f => "${f.code}: ${f.message}" }
+}
+
+test "the summary counts states and names what is missing" {
+    provide { logos.Core.Memory, ModulesState.Stub, Registry.Three, Module.Live } {
+        assert std.json.decode<Summary>(ask("summary", "[]"))? == Summary {
+            total: 3, running: 2, most_used: .Some("wallet"), missing: ["ghost"], changes: 0
+        }
+    }
+}
+
+test "an empty system has no most used module" {
+    provide { logos.Core.Memory, ModulesState.Stub, Registry.Empty, Module.Live } {
+        assert ask("summary", "[]") == "{\"total\":0,\"running\":0,\"missing\":[],\"changes\":0}"
+        assert ask("modules", "[]") == "[]"
+    }
+}
+
+test "modules come most used first, and the filter ignores case" {
+    provide { logos.Core.Memory, ModulesState.Stub, Registry.Three, Module.Live } {
+        let all = std.json.decode<Vec<Entry>>(ask("modules", "[]"))?
+        assert [e.name.clone() for e in all] == ["wallet", "chat", "Chat_UI"]
+        assert all[0].dependents == ["chat", "Chat_UI"]
+        let some = std.json.decode<Vec<Entry>>(ask("modules", "[\"CHAT\"]"))?
+        assert [e.name.clone() for e in some] == ["chat", "Chat_UI"]
+        assert ask("find", "[\"nope\"]") == "null"
+    }
+}
+
+test "bad calls are refused with the protocol's codes" {
+    provide { logos.Core.Memory, ModulesState.Stub, Registry.Three, Module.Live } {
+        assert ask("nope", "[]").starts_with("unknown_method")
+        assert ask("find", "[]") == "invalid_args: find takes 1 argument, got 0"
+        assert ask("find", "[7]").starts_with("dispatch_failed: argument 0")
+    }
+}
+
+test "a failing dependency is reported, not hidden" {
+    provide { logos.Core.Memory, ModulesState.Stub, Module.Live } {
+        assert ask("summary", "[]").starts_with("unstubbed")
+    }
+}
+
+test "an event counts a change" {
+    provide { logos.Core.Memory, ModulesState.Stub, Registry.Empty, Module.Live } {
+        Module.ready()?
+        for state in ["loaded", "ready"] {
+            let payload = "[\"chat\",null,7,\"unloaded\",\"$state\",null,5]"
+            Module.on_event(logos.Event.new("modules_state", "module_state_changed", payload))?
+        }
+        assert std.json.decode<Summary>(ask("summary", "[]"))?.changes == 2
+    }
+}

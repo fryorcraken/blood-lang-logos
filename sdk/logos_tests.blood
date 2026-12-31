@@ -1,0 +1,48 @@
+namespace logos
+
+priv fn code<T>(r: Result<T, Failure>) -> str {
+    match r { .Ok(_) => "ok", .Err(f) => f.code.clone() }
+}
+
+test "arguments are counted and read by position" {
+    let args = Args.new("[\"a\", 2, [true]]")
+    args.expect("m", 2, 3)?
+    assert args.get<str>(0)? == "a"
+    assert args.get<Vec<bool>>(2)? == [true]
+    assert args.get<Option<str>>(3)? == .None
+    assert code(try args.expect("m", 4, 4)) == "invalid_args"
+    assert code(try args.get<bool>(0)) == "dispatch_failed"
+    assert code(try args.get<str>(3)) == "dispatch_failed"
+    assert code(try Args.new("{oops").expect("m", 0, 0)) == "dispatch_failed"
+}
+
+test "a refusal is told apart from a result that looks like one" {
+    assert code(try refused("{\"code\":\"unknown_method\",\"message\":\"m\",\"origin\":\"o\"}")) == "unknown_method"
+    assert code(try refused("{\"code\":\"AU\",\"message\":\"a country\"}")) == "ok"
+    assert code(try refused("[1]")) == "ok"
+}
+
+test "every failure leaves the module as one that callers recognise" {
+    let own = Failure { code: "invalid_args", message: "m" }
+    assert code(try refused(own.reply())) == "invalid_args"
+    let passed_on = Failure { code: "timeout", message: "too slow", origin: "wallet" }.reply()
+    assert passed_on.contains("timeout: too slow (wallet)")
+    assert code(try refused(passed_on)) == "dispatch_failed"
+}
+
+test "binary data survives, and bad base64 is refused" {
+    let blob = Blob.new([0, 255, 16])
+    assert std.json.encode(blob) == "{\"_bytes\":\"AP8Q\"}"
+    assert blob.bytes()? == [0, 255, 16]
+    assert code(try std.json.decode<Blob>("{\"_bytes\":\"*\"}")?.bytes()) == "dispatch_failed"
+}
+
+@derive(std.Default, Copy)
+priv struct Counter { n: u64 }
+
+test "state starts at its default and is kept between calls" {
+    provide { Core.Memory } {
+        with_state<Counter, ()>({ c => c.n += 2 })?
+        assert with_state<Counter, u64>({ c => c.n += 1; c.n })? == 3
+    }
+}

@@ -1,0 +1,43 @@
+namespace logos_gen
+
+priv fn module(body: str) -> Module fails { std.json.Bad } {
+    std.json.decode<Module>("{\"name\":\"shop\",$body}")?
+}
+
+priv fn method(name: str, param: str, returns: str) -> str {
+    "\"methods\":[{\"name\":\"$name\",\"params\":[{\"name\":\"type\",\"type\":$param}],\"returnType\":$returns}]"
+}
+
+priv const TEXT: str = "{\"kind\":\"primitive\",\"name\":\"tstr\"}"
+priv const BYTES: str = "{\"kind\":\"primitive\",\"name\":\"bstr\"}"
+
+test "a method becomes a service function and a dispatch arm" {
+    let code = contract(module(method("find", TEXT, BYTES))?, "module shop {}", [])?
+    assert code.contains("namespace shop")
+    assert code.contains("fn find(r#type: str) -> logos.Blob fails { logos.Failure }")
+    assert code.contains("\"find\" =>")
+}
+
+test "a dependency becomes a service with a live and a test layer" {
+    let dep = std.json.decode<Module>("{\"name\":\"price_list\",\"methods\":[]}")?
+    let code = contract(module("\"methods\":[]")?, "module shop {}", [dep])?
+    assert code.contains("pub service PriceList")
+    assert code.contains("pub layer PriceList.Live: PriceList")
+    assert code.contains("pub layer PriceList.Stub: PriceList")
+}
+
+test "dollar signs and quotes in the contract stay text" {
+    let code = contract(module("\"methods\":[]")?, "; costs $$5 \"now\"", [])?
+    assert code.contains("costs $$5")
+}
+
+test "a type that Blood can't express is refused by name" {
+    let odd = "{\"kind\":\"primitive\",\"name\":\"float128\"}"
+    let r = try contract(module(method("find", odd, TEXT))?, "", [])
+    assert r.err() == .Some(Unsupported { why: "the type `float128`" })
+}
+
+test "a record can't take the name of a generated service" {
+    let r = try contract(module("\"types\":[{\"name\":\"Module\"}]")?, "", [])
+    assert r.err() == .Some(Unsupported { why: "the type name `Module`, which the generated service has" })
+}

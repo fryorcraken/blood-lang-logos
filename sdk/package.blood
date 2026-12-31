@@ -1,0 +1,5 @@
+Package {
+    name: "logos"
+    caps: []
+    ffi: Ffi { symbols: ["logos_shim_*"] }
+}

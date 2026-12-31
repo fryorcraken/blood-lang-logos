@@ -1,0 +1,27 @@
+{
+  "name": "blood_census_ui",
+  "display_name": "Census",
+  "version": "0.1.0",
+  "type": "ui_qml",
+  "interface": "universal",
+  "category": "example",
+  "description": "Shows what the Blood Census module counted",
+  "main": "blood_census_ui_plugin",
+  "backend": "module",
+  "icon": "src/icons/icon.png",
+  "view": "qml/Main.qml",
+  "dependencies": ["blood_census"],
+  "provides": [],
+  "uses": [],
+  "codegen": { "rep": "src/blood_census_ui.rep" },
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

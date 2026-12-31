@@ -1,0 +1,6 @@
+Package {
+    name: "blood_census"
+    caps: []
+    deps: [Dep { name: "logos", allow_ffi: true }]
+    ffi: Ffi { symbols: ["logos_blood_*", "logos_shim_*"] }
+}

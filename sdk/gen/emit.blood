@@ -1,0 +1,251 @@
+/// Writes the Blood code for a contract.
+namespace logos_gen
+
+priv const KEYWORDS: str = " namespace priv pub fn struct enum const test requires ensures view mut move let if else match loop for in is recur continue while return break region self true false assert fail try catch provide scope fork all race quote race_ok with_timeout trait impl service layer extern linear type where needs fails defer errdefer copy as dyn from "
+
+/// A contract's name as a Blood identifier. The name on the wire stays as it is.
+priv fn ident(name: str) -> str { if KEYWORDS.contains(" $name ") { "r#$name" } else { name.clone() } }
+
+/// `package_manager` -> `PackageManager`.
+priv fn pascal(name: str) -> str {
+    let out = ""
+    for word in name.split("_") {
+        if word.len() > 0 {
+            out.push(std.text.ascii_upper_str(word[0..1].clone()))
+            out.push(word[1..word.len()])
+        }
+    }
+    out
+}
+
+/// The Blood type for a LIDL type. `scope` goes before the names of records: a dependency's
+/// records are `PackageManager.Entry`, the module's own just `Entry`.
+priv fn spell(t: Type, scope: str) -> str fails { Unsupported } {
+    match t.kind {
+        .Optional => "Option<${spell(t.value(), scope)?}>"
+        .Array => {
+            if t.elements.len() != 1 { fail Unsupported { why: "an array without an element type" } }
+            "Vec<${spell(t.elements[0], scope)?}>"
+        }
+        .Map => {
+            if t.elements.len() != 2 { fail Unsupported { why: "a map without a value type" } }
+            "Map<str, ${spell(t.elements[1], scope)?}>"
+        }
+        .Named => "$scope${t.name}"
+        .Primitive => match t.name {
+            "tstr" => "str"
+            "bstr" => "logos.Blob"
+            "int" => "i64"
+            "uint" => "u64"
+            "float64" => "f64"
+            "bool" => "bool"
+            "any" => "std.json.Value"
+            "result" => "logos.Outcome"
+            _ => fail Unsupported { why: "the type `${t.name}`" }
+        }
+    }
+}
+
+priv fn slot_type(s: Slot, scope: str) -> str fails { Unsupported } {
+    let inner = spell(s.ty.value(), scope)?
+    if s.is_optional() { "Option<$inner>" } else { inner }
+}
+
+priv fn params(slots: Vec<Slot>, scope: str) -> str fails { Unsupported } {
+    let out: Vec<str> = []
+    for s in slots { out.push("${ident(s.name)}: ${slot_type(s, scope)?}") }
+    std.text.join(out, ", ")
+}
+
+/// The expression that puts the named values into a JSON array.
+priv fn json_array(slots: Vec<Slot>) -> str {
+    let items: Vec<str> = []
+    for s in slots { items.push("$${std.json.encode(${ident(s.name)})}") }
+    "\"[${std.text.join(items, ",")}]\""
+}
+
+priv fn doc(text: str, indent: str, mut out: str) {
+    for line in text.lines() { out.push("$indent/// $line\n") }
+}
+
+/// ` -> T`, or nothing for a method that returns nothing.
+priv fn arrow(m: Method, scope: str) -> str fails { Unsupported } {
+    match m.returns {
+        .Some(t) => " -> ${spell(t, scope)?}"
+        .None => ""
+    }
+}
+
+priv fn records(m: Module, scope: str, mut out: str) fails { Unsupported } {
+    for r in m.types {
+        out.push("\n@derive(std.Json, Eq, Show)\npub struct $scope${r.name} {\n")
+        for f in r.fields {
+            // An empty optional field has no key in the JSON; an empty argument is `null`.
+            if f.is_optional() { out.push("    @std.Json(omit_empty)\n") }
+            out.push("    pub ${ident(f.name)}: ${slot_type(f, scope)?}\n")
+        }
+        out.push("}\n")
+    }
+}
+
+/// Qt's names for the types, which Basecamp and `logosctl` show.
+priv fn qt(t: Type) -> str {
+    match t.kind {
+        .Array => "QVariantList"
+        .Map => "QVariantMap"
+        .Primitive => match t.name {
+            "tstr" => "QString"
+            "bstr" => "QByteArray"
+            "int" | "uint" => "int"
+            "float64" => "double"
+            "bool" => "bool"
+            "result" => "LogosResult"
+            _ => "QVariant"
+        }
+        _ => "QVariant"
+    }
+}
+
+@derive(std.Json)
+priv struct Parameter { r#type: str, name: str }
+
+@derive(std.Json)
+priv struct Entry {
+    @std.Json(omit_empty) r#type: Option<str>
+    name: str
+    signature: str
+    @std.Json(omit_empty, rename: "returnType") returns: Option<str>
+    @std.Json(omit_empty, rename: "isInvokable") invokable: Option<bool>
+    @std.Json(omit_empty) description: str
+    @std.Json(omit_empty) parameters: Vec<Parameter>
+}
+
+/// What `logos_module_get_methods` answers.
+priv fn listing(m: Module) -> str {
+    let entries: Vec<Entry> = []
+    for f in m.methods {
+        let returns = match f.returns { .Some(t) => qt(t), .None => "void" }
+        entries.push(entry(f.name, f.params, f.description, .None, .Some(returns), .Some(true)))
+    }
+    for e in m.events { entries.push(entry(e.name, e.params, e.description, .Some("event"), .None, .None)) }
+    std.json.encode(entries)
+}
+
+priv fn entry(
+    name: str, slots: Vec<Slot>, description: str,
+    move kind: Option<str>, move returns: Option<str>, invokable: Option<bool>,
+) -> Entry {
+    let types = [qt(s.ty) for s in slots]
+    Entry {
+        r#type: kind, name: name.clone(), signature: "$name(${std.text.join(types, ",")})", returns, invokable,
+        description: description.clone(),
+        parameters: [Parameter { r#type: qt(s.ty), name: s.name.clone() } for s in slots],
+    }
+}
+
+/// The service that stands for another module, its live layer, and a stub for tests.
+priv fn client(m: Module, mut out: str) fails { Unsupported } {
+    let name = pascal(m.name)
+    let scope = "$name."
+    records(m, scope, mut out)?
+    out.push("\n/// The module `${m.name}`.\npub service $name {\n")
+    for f in m.methods {
+        doc(f.description, "    ", mut out)
+        out.push("    fn ${ident(f.name)}(${params(f.params, scope)?})${arrow(f, scope)?} fails { logos.Failure }\n")
+    }
+    out.push("}\n\n/// Calls the running module.\npub layer $name.Live: $name needs { logos.Core } {\n")
+    for f in m.methods {
+        let call = "logos.Core.call(\"${m.name}\", \"${f.name}\", ${json_array(f.params)})?"
+        out.push("    fn ${ident(f.name)}(${params(f.params, scope)?})${arrow(f, scope)?} fails { logos.Failure } {\n")
+        match f.returns {
+            .Some(_) => out.push("        logos.read(\"${m.name}\", \"${f.name}\", $call)?\n")
+            .None => out.push("        let _ = $call\n")
+        }
+        out.push("    }\n")
+    }
+    out.push("}\n\n/// Fails every call. A test's own layer can answer some and leave the rest to this one with `..`.\n")
+    out.push("pub layer $name.Stub: $name {\n")
+    for f in m.methods {
+        out.push("    fn ${ident(f.name)}(${params(f.params, scope)?})${arrow(f, scope)?} fails { logos.Failure } {\n")
+        out.push("        fail logos.unstubbed(\"${m.name}\", \"${f.name}\")\n    }\n")
+    }
+    out.push("}\n")
+}
+
+/// How many arguments a caller has to give: those after the last required one are optional.
+priv fn required(slots: Vec<Slot>) -> u64 {
+    let n = 0u64
+    for i in 0..slots.len() { if !slots[i].is_optional() { n = i + 1 } }
+    n
+}
+
+priv fn dispatcher(m: Module, mut out: str) fails { Unsupported } {
+    out.push("\n/// Answers a call with JSON.\n")
+    out.push("pub fn dispatch(method: str, args: logos.Args) -> str needs { Module } fails { logos.Failure } {\n")
+    out.push("    match method {\n        \"logos:methods\" => METHODS.clone()\n")
+    for f in m.methods {
+        if f.derived {
+            let value = match f.name { "name" => "\"${m.name}\"", "version" => "\"${m.version}\"", _ => "LIDL" }
+            out.push("        \"${f.name}\" => std.json.encode($value)\n")
+        } else {
+            let values: Vec<str> = []
+            for i in 0..f.params.len() { values.push("args.get<${slot_type(f.params[i], "")?}>($i)?") }
+            let call = "Module.${ident(f.name)}(${std.text.join(values, ", ")})?"
+            out.push("        \"${f.name}\" => {\n")
+            out.push("            args.expect(\"${f.name}\", ${required(f.params)}, ${f.params.len()})?\n")
+            if f.returns.is_some() { out.push("            std.json.encode($call)\n") }
+            else { out.push("            $call\n            \"true\"\n") }
+            out.push("        }\n")
+        }
+    }
+    out.push("        _ => fail logos.unknown_method(\"${m.name}\", method)\n    }\n}\n")
+}
+
+/// All of a module's `contract.blood`.
+pub fn contract(m: Module, lidl: str, deps: Vec<Module>) -> str fails { Unsupported } {
+    for r in m.types {
+        if r.name == "Module" || deps.any({ d => pascal(d.name) == r.name }) {
+            fail Unsupported { why: "the type name `${r.name}`, which the generated service has" }
+        }
+    }
+    let out = "/// Generated by sdk/gen from the module's LIDL contract. Do not edit.\nnamespace ${m.name}\n"
+    records(m, "", mut out)?
+
+    out.push("\n/// What this module does. Write it as `layer Module.Live: Module`.\npub service Module {\n")
+    for f in m.methods {
+        if f.derived { continue }
+        doc(f.description, "    ", mut out)
+        out.push("    fn ${ident(f.name)}(${params(f.params, "")?})${arrow(f, "")?} fails { logos.Failure }\n")
+    }
+    out.push("    /// Runs once, when the module can call others and emit events.\n")
+    out.push("    fn ready() fails { logos.Failure }\n")
+    out.push("    /// Runs for each event that `logos.Core.watch` asked for.\n")
+    out.push("    fn on_event(event: logos.Event) fails { logos.Failure }\n}\n")
+
+    for e in m.events {
+        out.push("\n")
+        doc(e.description, "", mut out)
+        out.push("pub fn emit_${e.name}(${params(e.params, "")?}) needs { logos.Core } {\n")
+        out.push("    logos.Core.emit(\"${e.name}\", ${json_array(e.params)})\n}\n")
+    }
+
+    for d in deps { client(d, mut out)? }
+    dispatcher(m, mut out)?
+
+    let layers = "logos.Shim, logos.Core.Live, "
+    for d in deps { layers.push("${pascal(d.name)}.Live, ") }
+    layers.push("Module.Live")
+    out.push("\n// What sdk/shim/logos_blood_shim.cpp calls.\n\n@export(\"logos_blood_dispatch\")\n")
+    out.push("pub fn exported_dispatch(method: [u8], args: [u8], reply: u64) {\n    provide { $layers } {\n")
+    out.push("        let name = std.text.from_utf8_lossy(method)\n")
+    out.push("        let text = dispatch(name, logos.Args.new(std.text.from_utf8_lossy(args))) catch { f => f.reply() }\n")
+    out.push("        logos.Shim.reply(reply, text)\n    }\n}\n\n@export(\"logos_blood_ready\")\npub fn exported_ready() {\n")
+    out.push("    provide { $layers } {\n        Module.ready() catch { f => logos.Core.log(\"ready: $${f.message}\") }\n    }\n}\n")
+    out.push("\n@export(\"logos_blood_event\")\npub fn exported_event(module: [u8], event: [u8], payload: [u8]) {\n    provide { $layers } {\n")
+    out.push("        let e = logos.Event.new(module, event, payload)\n")
+    out.push("        Module.on_event(e) catch { f => logos.Core.log(\"$${e.name}: $${f.message}\") }\n    }\n}\n")
+
+    out.push("\npriv const METHODS: str = r##\"${listing(m)}\"##\n")
+    out.push("\npriv const LIDL: str = r##\"$lidl\"##\n")
+    out
+}

@@ -1,0 +1,4 @@
+Workspace {
+    members: ["sdk", "modules/census/blood"]
+    toolchain: "0.0.28"
+}

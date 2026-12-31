@@ -1,0 +1,63 @@
+/// The part of `lidl json`'s output that code is generated from.
+namespace logos_gen
+
+@derive(std.Json, Eq, Show, Copy) @std.Json(rename_all: "lowercase")
+pub enum Kind { Primitive, Array, Map, Optional, Named }
+
+@derive(std.Json, Show)
+pub struct Type {
+    pub kind: Kind
+    pub name: str = ""
+    pub elements: Vec<Type> = []
+}
+
+@derive(std.Json, Show)
+pub struct Slot {
+    pub name: str
+    @std.Json(rename: "type") pub ty: Type
+    /// `? name: T`, the other way to write `name: ?T`.
+    pub optional: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct Method {
+    pub name: str
+    pub params: Vec<Slot> = []
+    @std.Json(rename: "returnType") pub returns: Option<Type>
+    pub description: str = ""
+    /// One of `name()`, `version()` and `lidl()`, which every module has.
+    pub derived: bool = false
+}
+
+@derive(std.Json, Show)
+pub struct Event {
+    pub name: str
+    pub params: Vec<Slot> = []
+    pub description: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct Record {
+    pub name: str
+    pub fields: Vec<Slot> = []
+}
+
+@derive(std.Json, Show)
+pub struct Module {
+    pub name: str
+    pub version: str = ""
+    pub types: Vec<Record> = []
+    pub methods: Vec<Method> = []
+    pub events: Vec<Event> = []
+}
+
+/// The contract uses something that this generator can't express.
+@derive(Eq, Show)
+pub struct Unsupported { pub why: str }
+
+pub fn Slot.is_optional(s: Slot) -> bool { s.optional || s.ty.kind == .Optional }
+
+/// The type of the value that a slot holds when it isn't empty.
+pub fn Type.value(t: Type) -> Type {
+    if t.kind == .Optional && t.elements.len() == 1 { t.elements[0].value() } else { t.clone() }
+}

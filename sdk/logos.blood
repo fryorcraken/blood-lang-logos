@@ -1,0 +1,212 @@
+/// The runtime half of the Blood SDK for Logos modules.
+///
+/// A module's code asks for `needs { logos.Core }` and never sees the C ABI. In the running module
+/// that is [[Core.Live]]; a test provides its own layer, such as one that answers for another
+/// module without starting it.
+namespace logos
+
+/// Why a call failed: the error object of the Logos protocol.
+@derive(std.Json, Eq, Show)
+pub struct Failure {
+    pub code: str
+    pub message: str
+    pub origin: str = ""
+}
+
+/// The Logos runtime, as a module sees it.
+pub service Core {
+    /// Calls `method` of `module`. `args` is a JSON array, the answer a JSON value.
+    fn call(module: str, method: str, args: str) -> str fails { Failure }
+    /// Asks for `module`'s `event`. Each one arrives in the module's `on_event`.
+    fn watch(module: str, event: str) fails { Failure }
+    /// Emits an event of this module. `payload` is a JSON array.
+    fn emit(event: str, payload: str)
+    /// Writes a line to the host's log.
+    fn log(message: str)
+    /// Who made the call that is being answered, as the protocol's JSON object, or `""`.
+    fn caller() -> str
+    /// The folder where this module may keep its files, or `""`.
+    fn data_dir() -> str
+    /// The handle of this module's state, or 0. Use [[with_state]].
+    fn state() -> u64
+    /// Installs `fresh` unless there is a state already, and returns the installed one.
+    fn install_state(fresh: u64) -> u64
+}
+
+/// `sdk/shim/logos_blood_shim.cpp`. A `u64` answer is a text that [[take]] copies and frees.
+pub extern service Shim {
+    fn invoke(module: [u8], method: [u8], args: [u8], mut ok: i32) -> u64 = "logos_shim_invoke"
+    fn watch(module: [u8], event: [u8]) -> i32 = "logos_shim_watch"
+    fn emit(event: [u8], payload: [u8]) = "logos_shim_emit"
+    fn reply(to: u64, text: [u8]) = "logos_shim_reply"
+    fn text_len(text: u64) -> u64 = "logos_shim_text_len"
+    fn text_take(text: u64, mut out: [u8]) = "logos_shim_text_take"
+    fn log(message: [u8]) = "logos_shim_log"
+    fn caller() -> u64 = "logos_shim_caller"
+    fn data_dir() -> u64 = "logos_shim_data_dir"
+    fn state() -> u64 = "logos_shim_state"
+    fn state_install(fresh: u64) -> u64 = "logos_shim_state_install"
+}
+
+priv fn take(text: u64) -> str needs { Shim } {
+    let bytes: Vec<u8> = Vec.filled(Shim.text_len(text), 0)
+    Shim.text_take(text, mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+pub layer Core.Live: Core needs { Shim } {
+    fn call(module: str, method: str, args: str) -> str fails { Failure } {
+        let ok: i32 = 0
+        let text = take(Shim.invoke(module, method, args, mut ok))
+        if ok == 1 { return refused(text)? }
+        fail (std.json.decode<Failure>(text) ?? Failure { code: "call_failed", message: text, origin: module.clone() })
+    }
+    fn watch(module: str, event: str) fails { Failure } {
+        if Shim.watch(module, event) != 0 {
+            fail Failure { code: "subscribe_failed", message: "cannot watch $event", origin: module.clone() }
+        }
+    }
+    fn emit(event: str, payload: str) { Shim.emit(event, payload) }
+    fn log(message: str) { Shim.log(message) }
+    fn caller() -> str { take(Shim.caller()) }
+    fn data_dir() -> str { take(Shim.data_dir()) }
+    fn state() -> u64 { Shim.state() }
+    fn install_state(fresh: u64) -> u64 { Shim.state_install(fresh) }
+}
+
+/// Only an object with one of these codes is an error to a caller. Any other arrives as a result.
+priv fn Failure.is_refusal(f: Failure) -> bool {
+    f.code == "unknown_method" || f.code == "invalid_args" || f.code == "dispatch_failed"
+}
+
+/// The answer to a call that failed. A failure of another module's keeps its code in the message.
+pub fn Failure.reply(f: Failure) -> str {
+    if f.is_refusal() { return std.json.encode(f) }
+    let from = if f.origin == "" { "" } else { " (${f.origin})" }
+    std.json.encode(Failure { code: "dispatch_failed", message: "${f.code}: ${f.message}$from" })
+}
+
+/// A module refuses a call by answering with an error object, which arrives as a result.
+priv fn refused(move text: str) -> str fails { Failure } {
+    if text.starts_with("{") && text.contains("\"code\"") {
+        if (try std.json.decode<Failure>(text)).ok() is .Some(f) {
+            if f.is_refusal() { fail f }
+        }
+    }
+    text
+}
+
+/// Runs `f` on the module's state, which starts as `T.default()` and lives until the module is
+/// unloaded. `f` can't call another module: while a call waits, this module may get another one,
+/// which would need the same state.
+pub fn with_state<T: std.Portable + std.Storable + std.Default, R>(f: (mut T) -> R from { f }) -> R
+    needs { Core }
+    fails { Failure }
+{
+    let handle = Core.state()
+    if handle == 0 {
+        let fresh = std.hot.box_new_shared<T>(std.Default.default<T>())
+        handle = Core.install_state(fresh)
+        if handle != fresh { let _ = std.hot.try_box_drop<T>(fresh) }
+    }
+    std.hot.try_with_box_mut<T, R>(handle, f)
+        ?? fail Failure { code: "dispatch_failed", message: "the module's state is in use" }
+}
+
+/// An event of another module.
+pub struct Event {
+    pub module: str
+    pub name: str
+    pub args: Args
+}
+
+pub fn Event.new(module: [u8], name: [u8], args: [u8]) -> Event {
+    Event {
+        module: std.text.from_utf8_lossy(module), name: std.text.from_utf8_lossy(name),
+        args: Args { json: std.text.from_utf8_lossy(args) },
+    }
+}
+
+/// The JSON array of a call's arguments or an event's payload.
+pub struct Args { priv json: str }
+
+pub fn Args.new(json: str) -> Args { Args { json: json.clone() } }
+
+/// Fails unless there are between `least` and `most` arguments.
+pub fn Args.expect(a: Args, method: str, least: u64, most: u64) fails { Failure } {
+    let n = 0u64
+    let c = std.json.Cursor.new(a.json)
+    try { while c.next_elem()? is .Some(_) { n += 1 } } catch { b => fail malformed("the arguments", b) }
+    if n < least || n > most {
+        let want = if most == 1 && least == 1 { "1 argument" } else if least == most { "$least arguments" } else { "$least to $most arguments" }
+        fail Failure { code: "invalid_args", message: "$method takes $want, got $n" }
+    }
+}
+
+/// The argument at `i`, read as a `T`. One that is absent reads as `null`.
+pub fn Args.get<T: std.Json>(a: Args, i: u64) -> T fails { Failure } {
+    let c = std.json.Cursor.new(a.json)
+    let k = 0u64
+    try {
+        while c.next_elem()? is .Some(item) {
+            if k == i { return item.decode<T>()? }
+            k += 1
+        }
+        std.json.decode<T>("null")?
+    } catch { b => fail malformed("argument $i", b) }
+}
+
+priv fn malformed(what: str, b: std.json.Bad) -> Failure {
+    Failure { code: "dispatch_failed", message: "$what: ${b.format()}" }
+}
+
+/// Reads another module's answer as a `T`.
+pub fn read<T: std.Json>(module: str, method: str, answer: str) -> T fails { Failure } {
+    std.json.decode<T>(answer) catch { b => fail Failure {
+        code: "unexpected_answer", message: "$method: ${b.format()}", origin: module.clone(),
+    } }
+}
+
+/// Binary data (LIDL `bstr`), which is `{"_bytes": "<base64url>"}` in JSON.
+@derive(std.Json, Eq, Show)
+pub struct Blob { priv _bytes: str }
+
+pub fn Blob.new(bytes: [u8]) -> Blob { Blob { _bytes: std.enc.base64_str(bytes, .UrlNoPad) } }
+
+pub fn Blob.bytes(b: Blob) -> Vec<u8> fails { Failure } {
+    std.enc.base64_decode_vec(b._bytes, .UrlNoPad) catch { _ => fail Failure {
+        code: "dispatch_failed", message: "expected base64url in _bytes",
+    } }
+}
+
+/// What a LIDL `result` carries.
+@derive(std.Json, Eq, Show)
+pub struct Outcome { pub success: bool, pub value: std.json.Value, pub error: Option<str> }
+
+// For generated code.
+
+pub fn unknown_method(module: str, method: str) -> Failure {
+    Failure { code: "unknown_method", message: "$module has no method `$method`", origin: module.clone() }
+}
+
+pub fn unstubbed(module: str, method: str) -> Failure {
+    Failure { code: "unstubbed", message: "the test does not answer $method", origin: module.clone() }
+}
+
+/// Reads a value that a contract leaves open (LIDL `any`) as a `T`.
+pub fn view<T: std.Json>(module: str, method: str, value: std.json.Value) -> T fails { Failure } {
+    read<T>(module, method, value.encode())?
+}
+
+/// A runtime for tests: there are no other modules, events go nowhere, and state works.
+pub layer Core.Memory: Core {
+    let slot: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn call(module: str, method: str, args: str) -> str fails { Failure } { fail unstubbed(module, method) }
+    fn watch(module: str, event: str) fails { Failure } {}
+    fn emit(event: str, payload: str) {}
+    fn log(message: str) {}
+    fn caller() -> str { "" }
+    fn data_dir() -> str { "" }
+    fn state() -> u64 { slot.load(.SeqCst) }
+    fn install_state(fresh: u64) -> u64 { slot.store(fresh, .SeqCst); fresh }
+}

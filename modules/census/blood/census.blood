@@ -1,0 +1,75 @@
+/// The module's own code. Its types, the `Module` and `ModulesState` services and everything that
+/// touches the C ABI are in `contract.blood`, which is generated.
+namespace blood_census
+
+@derive(std.Default, Copy)
+priv struct State { changes: u64 = 0 }
+
+pub layer Module.Live: Module needs { logos.Core, ModulesState } {
+    fn summary() -> Summary fails { logos.Failure } {
+        let entries = census()?
+        let known: Set<str> = Set.new()
+        for e in entries { let _ = known.insert(e.name.clone()) }
+        let missing: Set<str> = Set.new()
+        for e in entries {
+            for d in e.dependencies { if !known.contains(d) { let _ = missing.insert(d.clone()) } }
+        }
+        let running = 0u64
+        for e in entries { if e.state == "loaded" || e.state == "ready" { running += 1 } }
+        Summary {
+            total: entries.len()
+            running
+            most_used: match entries.get_view(0) {
+                .Some(e) => if e.dependents.len() > 0 { .Some(e.name.clone()) } else { .None }
+                .None => .None
+            }
+            missing: missing.items_view().to_vec()
+            changes: logos.with_state<State, u64> { s => s.changes }?
+        }
+    }
+
+    fn modules(filter: Option<str>) -> Vec<Entry> fails { logos.Failure } {
+        let wanted = std.text.ascii_lower_str(filter.clone() ?? "")
+        census()?.filter { e => std.text.ascii_lower_str(e.name).contains(wanted) }
+    }
+
+    fn find(name: str) -> Option<Entry> fails { logos.Failure } {
+        for e in move census()? { if e.name == name { return .Some(e) } }
+        .None
+    }
+
+    fn ready() fails { logos.Failure } { logos.Core.watch("modules_state", "module_state_changed")? }
+
+    /// `module_state_changed(module, instance, pid, old_state, new_state, reason, seq)`
+    fn on_event(event: logos.Event) fails { logos.Failure } {
+        let module = event.args.get<str>(0)?
+        let state = event.args.get<str>(4)?
+        let changes = logos.with_state<State, u64> { mut s => s.changes += 1; s.changes }?
+        emit_changed(module, state, changes)
+    }
+}
+
+/// Every known module with its dependents, the most used first and then by name.
+priv fn census() -> Vec<Entry> needs { ModulesState } fails { logos.Failure } {
+    let records = ModulesState.list_modules()?.modules
+    let dependents: Map<str, Vec<str>> = Map.new()
+    for r in records {
+        for d in r.dependencies {
+            let users = dependents.remove(d) ?? []
+            users.push(r.module.clone())
+            let _ = dependents.insert(d.clone(), users)
+        }
+    }
+    let entries: Vec<Entry> = []
+    for r in move records {
+        entries.push(Entry {
+            dependents: dependents.remove(r.module) ?? []
+            name: r.module, r#type: r.r#type, version: r.version, state: r.state, dependencies: r.dependencies
+        })
+    }
+    entries.sort_by { a, b =>
+        let by_use = b.dependents.len().cmp(a.dependents.len())
+        if by_use is .Equal { a.name.cmp(b.name) } else { by_use }
+    }
+    entries
+}
