@@ -1,5 +1,7 @@
 # Blood against Rust, for Logos modules
 
+For the languages themselves, see [the readme](../README.md#rust-and-blood-what-we-learnt-about-the-languages).
+
 **Use Rust for modules you ship. Blood is worth following, mainly for its services and its tests.** Blood's drawbacks today are mostly its age; its advantages are in the design.
 
 The comparison is one module written twice, with the same contract and behaviour: [Blood](../modules/census/blood/census.blood) and [Rust](../compare/rust-census/rust-lib/src/lib.rs).
